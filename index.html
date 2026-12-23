@@ -88,17 +88,6 @@
 </head>
 <body>
 
-<!-- PIN GATE -->
-<div id="gate">
-  <div class="box">
-    <h2>F6 HR Hub</h2>
-    <p>Samsons Head Office, Islamabad</p>
-    <input id="pin" type="password" inputmode="numeric" maxlength="8" placeholder="••••" autocomplete="off">
-    <button onclick="tryPin()">Unlock</button>
-    <div class="err" id="pinErr"></div>
-  </div>
-</div>
-
 <header>
   <div class="brand"><b>Samsons F6 HR Hub</b><span>Head Office, F6 Islamabad</span></div>
   <div class="meta"><span id="conn"></span><span id="connTxt">connecting</span><br><span id="clock"></span></div>
@@ -336,20 +325,91 @@
 
 <script>
 const API_URL = "https://script.google.com/macros/s/AKfycbwVqT74YS8TakKCe9X2nOuRhPhxVNR_sWCov2VdccdnSHuoN83u49c2WcmFgsv94f_zNQ/exec";
-const PIN = "1234";
-let STATE = { staff:[], config:{}, leaveConfig:[], holidays:[], pin:PIN, finance:null };
+// ============== PORTAL LOCK ==============
+// The PIN is checked by the script, never in this page.
+const LK = {
+  key: 'f6_hr_lock', url: '', canCancel: false, token: '', tier: '', waiting: null,
+  load() {
+    try { this.token = sessionStorage.getItem(this.key) || localStorage.getItem(this.key) || ''; } catch (e) {}
+    const p = this.token.split('.');
+    if (p.length === 3 && Number(p[1]) > Date.now()) this.tier = p[0]; else this.clear();
+  },
+  save(r, remember) {
+    this.token = r.token; this.tier = r.tier;
+    try { (remember ? localStorage : sessionStorage).setItem(this.key, r.token); } catch (e) {}
+  },
+  clear() {
+    this.token = ''; this.tier = '';
+    try { sessionStorage.removeItem(this.key); localStorage.removeItem(this.key); } catch (e) {}
+  },
+  async post(body) {
+    const res = await fetch(this.url, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({}, body, { token: this.token }))
+    });
+    return JSON.parse(await res.text());
+  },
+  async unlock(pin, remember) {
+    let r;
+    try { r = await this.post({ action: 'unlock', pin: pin, remember: !!remember }); }
+    catch (e) { return { message: 'No connection. Please try again.' }; }
+    if (r.token) { this.save(r, remember); return r; }
+    return { message: r.message || 'Could not unlock. Please try again.' };
+  },
+  // Sends a request. If the script asks for the PIN, shows the box and tries again.
+  async send(body) {
+    while (true) {
+      const used = this.token, r = await this.post(body);
+      if (!r || !r.locked) return r;
+      if (used !== this.token) continue; // signed in while this request was on its way
+      if (!r.needManager) this.clear();
+      if (!await this.ask(r.message)) return r;
+    }
+  },
+  ask(message) {
+    if (this.waiting) return this.waiting;
+    const cancel = this.canCancel || !!this.tier; // staff may step back from a manager screen
+    this.waiting = new Promise(done => {
+      const box = document.createElement('div');
+      box.id = 'lkBox';
+      box.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(15,23,42,.92);font-family:inherit';
+      box.innerHTML = '<form style="background:#fff;border-radius:14px;padding:28px;width:100%;max-width:320px;text-align:center;box-sizing:border-box">' +
+        '<div style="font-size:18px;font-weight:700;color:#1e293b">F6 HR Hub</div>' +
+        '<div id="lkMsg" style="font-size:14px;color:#64748b;margin:8px 0 18px"></div>' +
+        '<input id="lkPin" type="password" inputmode="numeric" maxlength="12" autocomplete="off" aria-label="PIN" style="width:100%;box-sizing:border-box;padding:12px;font-size:20px;letter-spacing:4px;text-align:center;border:1px solid #cbd5e1;border-radius:8px;color:#1e293b;background:#fff">' +
+        '<div id="lkErr" role="alert" style="color:#dc2626;font-size:13px;min-height:18px;margin:8px 0"></div>' +
+        '<button id="lkGo" type="submit" style="width:100%;padding:12px;border:0;border-radius:8px;background:#0f766e;color:#fff;font-size:15px;font-weight:600;cursor:pointer">Unlock</button>' +
+        (cancel ? '<button id="lkNo" type="button" style="width:100%;padding:10px;margin-top:8px;border:0;background:none;color:#64748b;font-size:14px;cursor:pointer">Cancel</button>' : '') +
+        '</form>';
+      document.body.appendChild(box);
+      const $ = id => box.querySelector('#' + id);
+      $('lkMsg').textContent = message || 'Please enter the PIN.';
+      const end = ok => { box.remove(); this.waiting = null; done(ok); };
+      if (cancel) $('lkNo').onclick = () => end(false);
+      box.querySelector('form').onsubmit = async ev => {
+        ev.preventDefault();
+        if (!$('lkPin').value.trim() || $('lkGo').disabled) return;
+        $('lkGo').disabled = true; $('lkGo').textContent = 'Checking...'; $('lkErr').textContent = '';
+        const r = await this.unlock($('lkPin').value.trim(), false);
+        if (r.token) return end(true);
+        $('lkGo').disabled = false; $('lkGo').textContent = 'Unlock';
+        $('lkErr').textContent = r.message; $('lkPin').value = ''; $('lkPin').focus();
+      };
+      $('lkPin').focus();
+    });
+    return this.waiting;
+  }
+};
+LK.url = API_URL;
+LK.load();
+let STATE = { staff:[], config:{}, leaveConfig:[], holidays:[], finance:null };
 let pendingPunches = null;
 
 // ---- API ----
 async function api(action, payload){
   const body = Object.assign({ action: action, user: 'HR' }, payload||{});
   try{
-    const res = await fetch(API_URL, {
-      method:'POST',
-      headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body: JSON.stringify(body)
-    });
-    const data = await res.json();
+    const data = await LK.send(body);
     setConn(true);
     if(data.status === 'error') throw new Error(data.message || 'Backend error');
     return data;
@@ -371,13 +431,6 @@ async function busy(btn, label, fn){
   finally{ if(btn){ btn.disabled=false; btn.textContent=orig; } }
 }
 
-// ---- PIN ----
-function tryPin(){
-  const v = document.getElementById('pin').value;
-  if(v === PIN){ document.getElementById('gate').style.display='none'; init(); }
-  else { document.getElementById('pinErr').textContent='Incorrect PIN'; }
-}
-document.getElementById('pin').addEventListener('keydown',e=>{ if(e.key==='Enter') tryPin(); });
 
 // ---- TABS ----
 const TABS = [
@@ -772,7 +825,7 @@ async function saveWarning(){
 // ---- DOCUMENTS ----
 async function loadDocuments(){
   try{
-    const d=await api('getDocuments',{pin:STATE.pin});
+    const d=await api('getDocuments',{});
     const today=new Date();
     const rows=(d.documents||[]).map(x=>{
       let status='Current';
@@ -790,7 +843,7 @@ async function saveDocument(){
     IssueDate:val('dc-issue'),ExpiryDate:val('dc-exp'),RenewalStatus:val('dc-renew'),
     Sensitivity:val('dc-sens'),Link:val('dc-link')};
   if(!d.Title){ toast('Title required','bad'); return; }
-  try{ await api('saveDocument',{document:d,pin:STATE.pin}); toast('Document saved','ok'); loadDocuments(); }
+  try{ await api('saveDocument',{document:d}); toast('Document saved','ok'); loadDocuments(); }
   catch(e){ toast(e.message,'bad'); }
 }
 
@@ -850,6 +903,8 @@ async function delHoliday(date){
 
 // ---- util ----
 function val(id){ const el=document.getElementById(id); return el?el.value.trim():''; }
+
+init();
 </script>
 </body>
 </html>
